@@ -128,6 +128,9 @@ namespace ST.Library.UI.NodeEditor
         /// <summary>Axis-aligned bounds of the cubic bezier (control-point hull), inflated for hit-testing.</summary>
         public RectangleF HitBounds;
         public PointF P0, P1, P2, P3;
+        /// <summary>OpenCAGE: which piece of the line this is - 0 from its feeding pin to its first reroute point (or the whole
+        /// line, when it has none), then one more for each reroute point it passes through. See STNodeEditor.Reroutes.cs.</summary>
+        public int Piece;
     }
 
     /// <summary>
@@ -264,6 +267,12 @@ namespace ST.Library.UI.NodeEditor
             : base(false, opTarget, cr) {
             this._CurrentOption = opCurrent;
         }
+
+        /// <summary>
+        /// OpenCAGE: on a disconnection, the reroute points the line was drawn through (canvas coordinates, from its feeding
+        /// end), which went with it - null when it had none. For a host that puts the connection back to put them back too.
+        /// </summary>
+        public PointF[] Route { get; internal set; }
     }
 
     public struct NodeMovement
@@ -286,7 +295,68 @@ namespace ST.Library.UI.NodeEditor
         }
 
         private NodeMovement[] mMovements;
+
+        /// <summary>
+        /// OpenCAGE: the reroute points that moved with the nodes - those of every line both of whose nodes were dragged
+        /// together. Empty when none did.
+        /// </summary>
+        public RouteMovement[] RouteMovements { get; internal set; } = new RouteMovement[0];
     }
 
     public delegate void STNodesMovedEventHandler(object sender, STNodesMovedEventArgs e);
+
+    /// <summary>OpenCAGE: one line's reroute points before and after a change (canvas coordinates, from its feeding end).</summary>
+    public struct RouteMovement
+    {
+        /// <summary>The line's feeding pin (a right or top one).</summary>
+        public STNodeOption From;
+        /// <summary>The pin it feeds.</summary>
+        public STNodeOption To;
+        public PointF[] Before;
+        public PointF[] After;
+    }
+
+    /// <summary>OpenCAGE: what the user did to a line's reroute points.</summary>
+    public enum RerouteChange
+    {
+        Added,
+        Moved,
+        Removed,
+        Cleared,
+    }
+
+    /// <summary>OpenCAGE: the user added, moved or removed reroute points on a line (STNodeEditor.RerouteChanged).</summary>
+    public class STNodeEditorRerouteEventArgs : EventArgs
+    {
+        public STNodeEditorRerouteEventArgs(RerouteChange change, STNodeOption from, STNodeOption to, PointF[] before, PointF[] after) {
+            this.Change = change;
+            this.From = from;
+            this.To = to;
+            this.Before = before;
+            this.After = after;
+        }
+
+        public RerouteChange Change { get; }
+        /// <summary>The line's feeding pin (a right or top one).</summary>
+        public STNodeOption From { get; }
+        /// <summary>The pin it feeds.</summary>
+        public STNodeOption To { get; }
+        /// <summary>The line's reroute points before (canvas coordinates, from its feeding end).</summary>
+        public PointF[] Before { get; }
+        /// <summary>And after.</summary>
+        public PointF[] After { get; }
+    }
+
+    public delegate void STNodeEditorRerouteEventHandler(object sender, STNodeEditorRerouteEventArgs e);
+
+    /// <summary>OpenCAGE: one reroute point on a line, as STNodeEditor.GetReroutePointUnderMouse finds it.</summary>
+    public sealed class ReroutePoint
+    {
+        /// <summary>The line's feeding pin (a right or top one).</summary>
+        public STNodeOption From;
+        /// <summary>The pin it feeds.</summary>
+        public STNodeOption To;
+        /// <summary>Its place among the line's reroute points, from the feeding end.</summary>
+        public int Index;
+    }
 }

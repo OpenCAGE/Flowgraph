@@ -85,6 +85,10 @@
     <Compile Include="NodeEditor\STNodeEditor.cs">
       <SubType>Component</SubType>
     </Compile>
+    <Compile Include="NodeEditor\STNodeEditor.Reroutes.cs">
+      <DependentUpon>STNodeEditor.cs</DependentUpon>
+      <SubType>Component</SubType>
+    </Compile>
     <Compile Include="NodeEditor\STNodeEditorDataType.cs" />
     <Compile Include="NodeEditor\STNodeHub.cs" />
     <Compile Include="NodeEditor\STNodeOption.cs" />

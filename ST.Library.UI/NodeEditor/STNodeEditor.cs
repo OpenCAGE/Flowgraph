@@ -76,7 +76,7 @@ namespace ST.Library.UI.NodeEditor
     /// <param name="e">A <see cref="STNodeEditorPinToNodeEventArgs"/> that contains the event data.</param>
     public delegate void STNodeEditorPinToNodeEventHandler(object sender, STNodeEditorPinToNodeEventArgs e);
 
-    public class STNodeEditor : Control
+    public partial class STNodeEditor : Control
     {
         private const UInt32 WM_MOUSEHWHEEL = 0x020E;
         protected static readonly Type m_type_node = typeof(STNode);
@@ -89,7 +89,8 @@ namespace ST.Library.UI.NodeEditor
             MoveNode,                   //Moving Node
             ConnectOption,              //Connecting Option
             SelectRectangle,            //Selecting rectangular area
-            DrawMarkDetails             //Drawing marker information details
+            DrawMarkDetails,            //Drawing marker information details
+            MoveReroute                 //OpenCAGE: dragging a line's reroute point (STNodeEditor.Reroutes.cs)
         }
 
         protected struct MagnetInfo
@@ -922,6 +923,7 @@ namespace ST.Library.UI.NodeEditor
             if (this.OptionConnected != null) this.OptionConnected(this, e);
         }
         protected internal virtual void OnOptionDisconnected(STNodeEditorOptionEventArgs e) {
+            this.DropRoute(e); //OpenCAGE: a line's reroute points go with it (e.Route)
             if (this.OptionDisconnected != null) this.OptionDisconnected(this, e);
         }
         protected internal virtual void OnOptionConnecting(STNodeEditorOptionEventArgs e) {
@@ -1061,6 +1063,7 @@ namespace ST.Library.UI.NodeEditor
                 this.OnDrawConnectedLine(m_drawing_tools);  //(also gathers the glowing lines' area)
                 this.GatherActivityBounds();
                 this.OnDrawNode(m_drawing_tools, this.ControlToCanvas(this.ClientRectangle));
+                this.DrawRouteDots(g); //OpenCAGE: reroute points over the nodes, so one put on a node can still be seen and taken
             } finally {
                 m_cull_to_clip = false;
                 m_paint_region_canvas = null;
@@ -1138,7 +1141,9 @@ namespace ST.Library.UI.NodeEditor
             m_pt_down_in_canvas.Y = ((e.Y - this._CanvasOffsetY) / this._CanvasScale);
             m_pt_canvas_old.X = this._CanvasOffsetX;
             m_pt_canvas_old.Y = this._CanvasOffsetY;
-            
+            //OpenCAGE: a left press lets go of the reroute point selected (a press on one selects it again, below)
+            if (e.Button == MouseButtons.Left) this.ForgetSelectedReroutePoint();
+
             if (e.Button == MouseButtons.Right) {
                 // Fresh hit-test at click point so disconnect / context menu don't depend on a lagged hover path.
                 // Nodes take priority (same as OnMouseMove) so right-click on a node does not pick a link behind it.
@@ -1146,7 +1151,7 @@ namespace ST.Library.UI.NodeEditor
                 if (nfiOverNode.Node == null) {
                     m_gp_hover = this.FindConnectionPathAt(m_pt_down_in_canvas);
                     if (m_gp_hover != null) {                                  //Disconnect
-                        if (RemoveLinkOnRightClick)
+                        if (RemoveLinkOnRightClick && !this.ReroutePointAt(m_pt_down_in_canvas)) //(not by its reroute point)
                         {
                             RemoveHoveredLink();
                         }
@@ -1182,6 +1187,11 @@ namespace ST.Library.UI.NodeEditor
                 this.StartConnect(nfi.NodeOption);
                 return;
             }
+
+            //OpenCAGE: a press on a line's reroute point selects it, and may drag it - before the node under it (the points are
+            //drawn over the nodes, so one dropped on a node can still be taken off it), after a pin
+            if (e.Button == MouseButtons.Left && nfi.NodeOption == null && this.PressReroutePoint(m_pt_down_in_canvas))
+                return;
 
             if (nfi.Node != null) {
                 if (e.Button == MouseButtons.Middle && (Control.ModifierKeys & Keys.Control) == Keys.Control)
@@ -1270,8 +1280,9 @@ namespace ST.Library.UI.NodeEditor
                                     m_original_node_positions.Add(n, n.Location);
                                 }
                             }
-                            m_ca = CanvasAction.MoveNode;                  
+                            m_ca = CanvasAction.MoveNode;
                             if (this._ShowMagnet && this._ActiveNode != null) this.BuildMagnetLocation();   //It will be useful to establish the coordinates required for the magnet if you need to move the selected node
+                            this.BeginRoutesWithNodes(); //OpenCAGE: reroute points go along with both their line's nodes
                         }
                     }
                     else
@@ -1340,6 +1351,7 @@ namespace ST.Library.UI.NodeEditor
                 m_gp_hover = null;
                 switch (m_ca) {
                     case CanvasAction.MoveNode: if (m_has_dragged) this.MoveNode(e.Location); return;  //Current mobile node (once it is a drag)
+                    case CanvasAction.MoveReroute: if (m_has_dragged) this.DragReroutePoint(m_pt_in_canvas); return; //OpenCAGE
                     case CanvasAction.ConnectOption: this.Invalidate(); return;     //Currently connecting
                     case CanvasAction.SelectRectangle:                              //Currently selected
                         m_rect_select.X = m_pt_down_in_canvas.X < m_pt_in_canvas.X ? m_pt_down_in_canvas.X : m_pt_in_canvas.X;
@@ -1389,6 +1401,11 @@ namespace ST.Library.UI.NodeEditor
                 }
             }
             if (m_ca == CanvasAction.ConnectOption) bRedraw = true;
+            //OpenCAGE: the reroute point under the mouse is ringed - a change repaints the page
+            if (this.HoverReroutePoint(nfi.NodeOption == null)) {
+                this.Invalidate();
+                return;
+            }
             //OpenCAGE: a change of hover repaints only what the hover marks - where its marks are on screen, and where the new ones
             //go - rather than the whole page, which is drawn the same either way. Zoomed out (the hovered node's name is over the
             //page) and while a line is being drawn, the whole page as before.
@@ -1436,9 +1453,12 @@ namespace ST.Library.UI.NodeEditor
             return ControlArea(this.CanvasToControl(area));
         }
 
-        //All a hovered line's highlight can cover on screen: the path, out by half the highlight pen and anti-aliasing
+        //All a hovered line's highlight can cover on screen: the path (every piece of a rerouted line), out by half the
+        //highlight pen and anti-aliasing
         private Rectangle HoverLinkArea(GraphicsPath path) {
             RectangleF area = path.GetBounds();
+            foreach (GraphicsPath piece in this.PiecesOfLine(path))
+                area = RectangleF.Union(area, piece.GetBounds());
             float reach = m_p_line_hover.Width / 2f + 2f;
             area.Inflate(reach, reach);
             return ControlArea(this.CanvasToControl(area));
@@ -1576,8 +1596,10 @@ namespace ST.Library.UI.NodeEditor
                                 didNodesReallyMove = true;
                         }
 
+                        //OpenCAGE: with the reroute points that went along with them
+                        RouteMovement[] routes = this.EndRoutesWithNodes();
                         if (didNodesReallyMove)
-                            OnNodesMoved(new STNodesMovedEventArgs(movements.ToArray()));
+                            OnNodesMoved(new STNodesMovedEventArgs(movements.ToArray()) { RouteMovements = routes });
 
                         foreach (STNode n in m_dic_pt_selected.Keys.ToList())
                             m_dic_pt_selected[n] = n.Location;
@@ -1601,6 +1623,9 @@ namespace ST.Library.UI.NodeEditor
                         // Fire the new event with the source pin and target node.
                         this.OnPinToNodeConnected(new STNodeEditorPinToNodeEventArgs(m_option_down, nfi.Node));
                     }
+                    break;
+                case CanvasAction.MoveReroute:      //OpenCAGE: a reroute point dragged
+                    this.ReleaseReroutePoint();
                     break;
                 case CanvasAction.SelectRectangle:
                     // For rectangle selection, we've already handled the visual selection in OnMouseMove
@@ -1632,6 +1657,7 @@ namespace ST.Library.UI.NodeEditor
             m_mouse_in_control = false;
             if (this._HoverNode != null) this._HoverNode.OnMouseLeave(e);
             this._HoverNode = null;
+            m_route_hover_index = -1; //OpenCAGE
             this.Invalidate();
         }
 
@@ -1898,6 +1924,7 @@ namespace ST.Library.UI.NodeEditor
             //OpenCAGE: the lines the provider lights up are gathered here and drawn over the rest below
             Func<STNodeOption, STNodeOption, ConnectionActivity> activityProvider = this.ConnectionActivityProvider;
             m_lst_activity.Clear();
+            m_route_dots.Clear(); //OpenCAGE: the reroute points to draw over the lines (STNodeEditor.Reroutes.cs)
             this.SetActivityPenWidths();
             float activityPad = m_activity_glow_width * s_activity_glow_layers[0] / 2f + 2f / this._CanvasScale;
             RectangleF clip = m_rect_clip_canvas;
@@ -1938,7 +1965,28 @@ namespace ST.Library.UI.NodeEditor
 
                         PointF startPt = new PointF(op.DotLeft + op.DotSize / 2f, op.DotTop + op.DotSize / 2f);
                         PointF endPt = new PointF(v.DotLeft + v.DotSize / 2f, v.DotTop + v.DotSize / 2f);
-                        
+                        bool askedActivity = false;
+                        ConnectionActivity activity = ConnectionActivity.None;
+
+                        //OpenCAGE: a line with reroute points runs through them, a piece at a time, drawn from its feeding end
+                        //(a top pin's line is met again from the bottom pin it feeds: that end leaves it be)
+                        List<PointF> route = this.RouteOf(op, v);
+                        if (route != null)
+                        {
+                            if (!Feeds(op)) continue;
+                            m_route_dots.Add(new RouteDots() { Key = (op, v), Points = route, Colour = m_p_line.Color });
+                            PointF pieceStart = startPt;
+                            for (int piece = 0; piece <= route.Count; piece++)
+                            {
+                                PointF pieceEnd = piece < route.Count ? route[piece] : endPt;
+                                PointF q0, q1, q2, q3;
+                                this.GetRoutePieceBezierPoints(pieceStart, pieceEnd, isVertical, out q0, out q1, out q2, out q3);
+                                DrawLinePiece(op, v, q0, q1, q2, q3, piece, ref askedActivity, ref activity);
+                                pieceStart = pieceEnd;
+                            }
+                            continue;
+                        }
+
                         // Check if this is a self-connection (both options belong to the same node)
                         bool isSelfConnection = op.Owner == v.Owner;
                         float curvature = isSelfConnection ? _Curvature * _SelfConnectionCurvatureMultiplier : _Curvature;
@@ -1948,73 +1996,7 @@ namespace ST.Library.UI.NodeEditor
                             GetVerticalBezierPoints(startPt, endPt, curvature, isTop, out p0, out p1, out p2, out p3);
                         else
                             GetHorizontalBezierPoints(startPt, endPt, curvature, out p0, out p1, out p2, out p3);
-
-                        RectangleF drawBounds = BoundsFromControlPoints(p0, p1, p2, p3, 0f);
-                        bool onScreen = drawBounds.IntersectsWith(visibleCanvas);
-                        bool inClip = onScreen && (!m_cull_to_clip || this.InPaintArea(drawBounds, clip, activityPad));
-                        
-                        if (isVertical)
-                        {
-                            if (inClip)
-                            {
-                                DrawVerticalBezier(g, m_p_line_hover, startPt, endPt, curvature, isTop);
-                                DrawVerticalBezier(g, m_p_line, startPt, endPt, curvature, isTop);
-                            }
-                            if (m_is_buildpath)
-                            {
-                                ConnectionInfo ci = new ConnectionInfo() {
-                                    Output = op,
-                                    Input = v,
-                                    P0 = p0, P1 = p1, P2 = p2, P3 = p3,
-                                    HitBounds = BoundsFromControlPoints(p0, p1, p2, p3, hitInflate)
-                                };
-                                m_dic_gp_info.Add(CreateBezierPath(p0, p1, p2, p3), ci);
-                            }
-                        }
-                        else
-                        {
-                            if (inClip)
-                            {
-                                DrawHorizontalBezier(g, m_p_line_hover, startPt, endPt, curvature);
-                                DrawHorizontalBezier(g, m_p_line, startPt, endPt, curvature);
-                            }
-                            if (m_is_buildpath)
-                            {
-                                ConnectionInfo ci = new ConnectionInfo() {
-                                    Output = op,
-                                    Input = v,
-                                    P0 = p0, P1 = p1, P2 = p2, P3 = p3,
-                                    HitBounds = BoundsFromControlPoints(p0, p1, p2, p3, hitInflate)
-                                };
-                                m_dic_gp_info.Add(CreateBezierPath(p0, p1, p2, p3), ci);
-                            }
-                        }
-
-                        //OpenCAGE: every glowing line on screen counts towards ActivityBounds and InvalidateActivity,
-                        //drawn here or not, so a repaint of part of the canvas cannot shrink what the next animation
-                        //tick repaints
-                        if (activityProvider != null && onScreen)
-                        {
-                            ConnectionActivity activity;
-                            try {
-                                activity = activityProvider(op, v);
-                            } catch (Exception) {
-                                activity = ConnectionActivity.None; //A host fault must not stop the canvas painting
-                            }
-                            if (activity.Glow > 0f || activity.Lit)
-                            {
-                                if (activity.Glow > 0f && m_cull_to_clip)
-                                    this.AddActivityRects(p0, p1, p2, p3, activityPad);
-                                if (inClip)
-                                {
-                                    m_lst_activity.Add(new ActivityLine() {
-                                        P0 = p0, P1 = p1, P2 = p2, P3 = p3,
-                                        Activity = activity,
-                                        UsualColor = m_p_line.Color
-                                    });
-                                }
-                            }
-                        }
+                        DrawLinePiece(op, v, p0, p1, p2, p3, 0, ref askedActivity, ref activity);
                     }
                 }
             }
@@ -2024,12 +2006,68 @@ namespace ST.Library.UI.NodeEditor
             {
                 try
                 {
-                    g.DrawPath(m_p_line_hover, m_gp_hover);
+                    foreach (GraphicsPath piece in this.PiecesOfLine(m_gp_hover)) //OpenCAGE: every piece of a rerouted line
+                        g.DrawPath(m_p_line_hover, piece);
                     this.NoteHoverMark(this.HoverLinkArea(m_gp_hover));
                 }
                 catch (Exception) { }
             }
             m_is_buildpath = false;
+
+            //A line (or one piece of a rerouted one, from its feeding pin or the reroute point before it): drawn where this
+            //paint repaints, its path kept for hit-testing while the paths are rebuilt, and gathered for the activity glow
+            void DrawLinePiece(STNodeOption lineFrom, STNodeOption lineTo, PointF c0, PointF c1, PointF c2, PointF c3, int pieceIndex, ref bool asked, ref ConnectionActivity lineActivity)
+            {
+                RectangleF drawBounds = BoundsFromControlPoints(c0, c1, c2, c3, 0f);
+                bool onScreen = drawBounds.IntersectsWith(visibleCanvas);
+                bool inClip = onScreen && (!m_cull_to_clip || this.InPaintArea(drawBounds, clip, activityPad));
+
+                if (inClip)
+                {
+                    g.DrawBezier(m_p_line_hover, c0, c1, c2, c3);
+                    g.DrawBezier(m_p_line, c0, c1, c2, c3);
+                }
+                if (m_is_buildpath)
+                {
+                    ConnectionInfo ci = new ConnectionInfo() {
+                        Output = lineFrom,
+                        Input = lineTo,
+                        P0 = c0, P1 = c1, P2 = c2, P3 = c3,
+                        HitBounds = BoundsFromControlPoints(c0, c1, c2, c3, hitInflate),
+                        Piece = pieceIndex
+                    };
+                    m_dic_gp_info.Add(CreateBezierPath(c0, c1, c2, c3), ci);
+                }
+
+                //OpenCAGE: every glowing line on screen counts towards ActivityBounds and InvalidateActivity,
+                //drawn here or not, so a repaint of part of the canvas cannot shrink what the next animation
+                //tick repaints
+                if (activityProvider != null && onScreen)
+                {
+                    if (!asked)
+                    {
+                        asked = true;
+                        try {
+                            lineActivity = activityProvider(lineFrom, lineTo);
+                        } catch (Exception) {
+                            lineActivity = ConnectionActivity.None; //A host fault must not stop the canvas painting
+                        }
+                    }
+                    if (lineActivity.Glow > 0f || lineActivity.Lit)
+                    {
+                        if (lineActivity.Glow > 0f && m_cull_to_clip)
+                            this.AddActivityRects(c0, c1, c2, c3, activityPad);
+                        if (inClip)
+                        {
+                            m_lst_activity.Add(new ActivityLine() {
+                                P0 = c0, P1 = c1, P2 = c2, P3 = c3,
+                                Activity = lineActivity,
+                                UsualColor = m_p_line.Color
+                            });
+                        }
+                    }
+                }
+            }
         }
         /// <summary>
         /// Occurs when drawing the Mark details.
@@ -2537,6 +2575,7 @@ namespace ST.Library.UI.NodeEditor
                     }
                 }
             }
+            this.MoveRoutesWithNodes(); //OpenCAGE
             this.Invalidate();
         }
 
@@ -3290,6 +3329,7 @@ namespace ST.Library.UI.NodeEditor
                 g.TranslateTransform(-rect.X, -rect.Y); //Move the coordinate system
                 this.OnDrawNode(m_drawing_tools, rect);
                 this.OnDrawConnectedLine(m_drawing_tools);
+                this.DrawRouteDots(g); //OpenCAGE
 
                 g.ResetTransform();
 
