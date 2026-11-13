@@ -90,7 +90,9 @@ namespace ST.Library.UI.NodeEditor
             ConnectOption,              //Connecting Option
             SelectRectangle,            //Selecting rectangular area
             DrawMarkDetails,            //Drawing marker information details
-            MoveReroute                 //OpenCAGE: dragging a line's reroute point (STNodeEditor.Reroutes.cs)
+            MoveReroute,                //OpenCAGE: dragging a line's reroute point (STNodeEditor.Reroutes.cs)
+            MoveComment,                //OpenCAGE: dragging a comment box by its title, with what is inside it (STNodeEditor.Comments.cs)
+            ResizeComment               //OpenCAGE: dragging a comment box's edge or corner
         }
 
         protected struct MagnetInfo
@@ -1060,6 +1062,7 @@ namespace ST.Library.UI.NodeEditor
             m_lst_activity_bodies.Clear();
             m_cull_to_clip = true;
             try {
+                this.DrawComments(g); //OpenCAGE: comment boxes, behind the lines and nodes
                 this.OnDrawConnectedLine(m_drawing_tools);  //(also gathers the glowing lines' area)
                 this.GatherActivityBounds();
                 this.OnDrawNode(m_drawing_tools, this.ControlToCanvas(this.ClientRectangle));
@@ -1143,6 +1146,8 @@ namespace ST.Library.UI.NodeEditor
             m_pt_canvas_old.Y = this._CanvasOffsetY;
             //OpenCAGE: a left press lets go of the reroute point selected (a press on one selects it again, below)
             if (e.Button == MouseButtons.Left) this.ForgetSelectedReroutePoint();
+            //OpenCAGE: and of the comment box selected; while a box is being placed, the press is for that
+            if (this.PressCommentFirst(e)) return;
 
             if (e.Button == MouseButtons.Right) {
                 // Fresh hit-test at click point so disconnect / context menu don't depend on a lagged hover path.
@@ -1191,6 +1196,10 @@ namespace ST.Library.UI.NodeEditor
             //OpenCAGE: a press on a line's reroute point selects it, and may drag it - before the node under it (the points are
             //drawn over the nodes, so one dropped on a node can still be taken off it), after a pin
             if (e.Button == MouseButtons.Left && nfi.NodeOption == null && this.PressReroutePoint(m_pt_down_in_canvas))
+                return;
+
+            //OpenCAGE: a comment box's title or edge, under no node (boxes are drawn behind the nodes)
+            if (e.Button == MouseButtons.Left && nfi.NodeOption == null && nfi.Node == null && this.PressComment(e))
                 return;
 
             if (nfi.Node != null) {
@@ -1352,6 +1361,7 @@ namespace ST.Library.UI.NodeEditor
                 switch (m_ca) {
                     case CanvasAction.MoveNode: if (m_has_dragged) this.MoveNode(e.Location); return;  //Current mobile node (once it is a drag)
                     case CanvasAction.MoveReroute: if (m_has_dragged) this.DragReroutePoint(m_pt_in_canvas); return; //OpenCAGE
+                    case CanvasAction.MoveComment: case CanvasAction.ResizeComment: if (m_has_dragged) this.DragComment(); return; //OpenCAGE
                     case CanvasAction.ConnectOption: this.Invalidate(); return;     //Currently connecting
                     case CanvasAction.SelectRectangle:                              //Currently selected
                         m_rect_select.X = m_pt_down_in_canvas.X < m_pt_in_canvas.X ? m_pt_down_in_canvas.X : m_pt_in_canvas.X;
@@ -1377,6 +1387,8 @@ namespace ST.Library.UI.NodeEditor
             }
             //If there is no behavior, judge whether there are other objects under the mouse
             NodeFindInfo nfi = this.FindNodeFromPoint(m_pt_in_canvas);
+            //OpenCAGE: a comment box being placed follows the mouse; over a box's title or edge, the cursor says so
+            if (this.HoverComment(nfi.Node == null && nfi.NodeOption == null)) return;
             bool bRedraw = false;
             if (this._HoverNode != nfi.Node) {          //Hover over Node
                 if (nfi.Node != null) nfi.Node.OnMouseEnter(EventArgs.Empty);
@@ -1627,6 +1639,10 @@ namespace ST.Library.UI.NodeEditor
                 case CanvasAction.MoveReroute:      //OpenCAGE: a reroute point dragged
                     this.ReleaseReroutePoint();
                     break;
+                case CanvasAction.MoveComment:      //OpenCAGE: a comment box dragged or resized
+                case CanvasAction.ResizeComment:
+                    this.ReleaseComment();
+                    break;
                 case CanvasAction.SelectRectangle:
                     // For rectangle selection, we've already handled the visual selection in OnMouseMove
                     // Just raise the multi-selection event if we dragged
@@ -1736,6 +1752,7 @@ namespace ST.Library.UI.NodeEditor
 
         protected override void OnKeyDown(KeyEventArgs e) {
             base.OnKeyDown(e);
+            if (this.CommentKeyDown(e)) return; //OpenCAGE: Escape stops placing a comment box
             if (this._ActiveNode != null) this._ActiveNode.OnKeyDown(e);
         }
 
@@ -3327,6 +3344,7 @@ namespace ST.Library.UI.NodeEditor
 
                 if (this._ShowGrid) this.OnDrawGrid(m_drawing_tools, rect.Width, rect.Height);
                 g.TranslateTransform(-rect.X, -rect.Y); //Move the coordinate system
+                this.DrawComments(g); //OpenCAGE
                 this.OnDrawNode(m_drawing_tools, rect);
                 this.OnDrawConnectedLine(m_drawing_tools);
                 this.DrawRouteDots(g); //OpenCAGE
