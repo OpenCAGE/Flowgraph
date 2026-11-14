@@ -752,6 +752,9 @@ namespace ST.Library.UI.NodeEditor
         private Point m_mouse_down_location;                        //Mouse location when mouse down occurred
         private STNode m_node_pressed = null;                       //The node a plain left press landed on: releasing selects it, dragged or not
         private bool m_collapse_on_release = false;                 //It was one of several selected: released without a drag, it is selected alone
+        private Point m_pt_connect_press;                           //OpenCAGE: where the press that picked up the link being drawn was
+        private bool m_connect_pan = false;                         //OpenCAGE: the middle button is panning under the link being drawn
+        private bool m_connect_ending = false;                      //OpenCAGE: a click ends the link on the pointer where it is let go
         private Dictionary<STNode, Point> m_original_node_positions = new Dictionary<STNode, Point>(); //Original node positions at mouse down
         private Pen m_p_line = new Pen(Color.Cyan, 2f);             //Used to draw connected lines
         private Pen m_p_line_hover = new Pen(Color.Cyan, 4f);       //Used to draw the line when the mouse is hovering
@@ -1077,11 +1080,13 @@ namespace ST.Library.UI.NodeEditor
                 g.SmoothingMode = SmoothingMode.HighQuality;
 
                 PointF startPt = m_pt_dot_down;
-                PointF endPt = m_pt_in_canvas;
+                //OpenCAGE: to the pointer as the canvas is now - it may have been panned, zoomed or moved since the mouse last moved
+                PointF pointer = this.ControlToCanvas(new PointF(m_pt_in_control.X, m_pt_in_control.Y));
+                PointF endPt = pointer;
                 // Invert flow if the source is an input pin
                 if (m_option_down.Location == PinLocation.Left) //todo: perhaps OR TOP here to fix flipping?
                 {
-                    startPt = m_pt_in_canvas;
+                    startPt = pointer;
                     endPt = m_pt_dot_down;
                 }
                 
@@ -1124,7 +1129,19 @@ namespace ST.Library.UI.NodeEditor
             STNodeOption previousOptionDown = m_option_down;
 
             base.OnMouseDown(e);
-            
+
+            //OpenCAGE: the middle button pans under a link being drawn, which stays on the pointer (Ctrl+middle on a node still
+            //steps into it, below, and drops the link)
+            if (wasConnecting && e.Button == MouseButtons.Middle && (Control.ModifierKeys & Keys.Control) != Keys.Control) {
+                m_connect_pan = true;
+                m_pt_down_in_control = e.Location;
+                m_pt_canvas_old.X = this._CanvasOffsetX;
+                m_pt_canvas_old.Y = this._CanvasOffsetY;
+                return;
+            }
+            m_connect_pan = false;
+            m_connect_ending = false;
+
             // Initialize drag tracking flags
             m_has_dragged = false;
             m_internal_suppress_selected_changed = false;
@@ -1148,6 +1165,13 @@ namespace ST.Library.UI.NodeEditor
             if (e.Button == MouseButtons.Left) this.ForgetSelectedReroutePoint();
             //OpenCAGE: and of the comment box selected; while a box is being placed, the press is for that
             if (this.PressCommentFirst(e)) return;
+
+            //OpenCAGE: a right press drops a link being drawn, and does nothing more (a line under it is not removed)
+            if (wasConnecting && e.Button == MouseButtons.Right) {
+                m_is_process_mouse_event = false;
+                this.Invalidate();
+                return;
+            }
 
             if (e.Button == MouseButtons.Right) {
                 // Fresh hit-test at click point so disconnect / context menu don't depend on a lagged hover path.
@@ -1174,10 +1198,11 @@ namespace ST.Library.UI.NodeEditor
             }
 
             //OpenCAGE: only the left button connects pins. Any other button goes on as if the pin were not there - a right-click is
-            //for the pin's context menu, the middle button pans - and so, as anywhere else, drops a connection in progress
+            //for the pin's context menu - and so drops a connection in progress (the middle button pans under it, above)
             if (nfi.NodeOption != null && e.Button == MouseButtons.Left) {  //If you click the option connection point
                 if (wasConnecting && previousOptionDown != null && previousOptionDown != nfi.NodeOption)
                 {
+                    m_internal_suppress_selected_changed = true; //the click is the link's, not a selection
                     if (previousOptionDown.Location == PinLocation.Left)
                         nfi.NodeOption.ConnectOption(previousOptionDown);
                     else
@@ -1190,6 +1215,17 @@ namespace ST.Library.UI.NodeEditor
                     return;
                 }
                 this.StartConnect(nfi.NodeOption);
+                return;
+            }
+
+            //OpenCAGE: a link picked up with a click on its pin ends with the next left click. Over another node's body, letting go
+            //there asks which of its pins to connect to, as letting go of a held drag there does (OnMouseUp)
+            if (wasConnecting && e.Button == MouseButtons.Left && nfi.NodeOption == null && nfi.Node != null
+                && previousOptionDown != null && nfi.Node != previousOptionDown.Owner) {
+                m_ca = CanvasAction.ConnectOption;
+                m_connect_ending = true;
+                m_internal_suppress_selected_changed = true; //the click is the link's, not a selection
+                m_is_process_mouse_event = false;
                 return;
             }
 
@@ -1340,10 +1376,14 @@ namespace ST.Library.UI.NodeEditor
                 }
             }
 
-            if (e.Button == MouseButtons.Middle && !m_suppress_middle_mouse_pan)
+            //(OpenCAGE: under a link being drawn, with the left button held too)
+            bool pan = m_connect_pan ? (e.Button & MouseButtons.Middle) == MouseButtons.Middle : e.Button == MouseButtons.Middle;
+            if (pan && !m_suppress_middle_mouse_pan)
             {  //Move the canvas with the middle mouse button
                 this._CanvasOffsetX = m_real_canvas_x = m_pt_canvas_old.X + (e.X - m_pt_down_in_control.X);
                 this._CanvasOffsetY = m_real_canvas_y = m_pt_canvas_old.Y + (e.Y - m_pt_down_in_control.Y);
+                m_pt_in_canvas.X = ((e.X - this._CanvasOffsetX) / this._CanvasScale);
+                m_pt_in_canvas.Y = ((e.Y - this._CanvasOffsetY) / this._CanvasScale);
                 this.Invalidate();
                 return;
             }
@@ -1534,7 +1574,12 @@ namespace ST.Library.UI.NodeEditor
         {
             base.OnMouseUp(e);
             m_suppress_middle_mouse_pan = false;
-            
+            //OpenCAGE: letting go of the middle button ends a pan made under a link being drawn; the link goes on
+            if (m_ca == CanvasAction.ConnectOption && e.Button == MouseButtons.Middle) {
+                m_connect_pan = false;
+                return;
+            }
+
             // Enhanced drag detection - check if nodes actually moved
             bool wasDragOperation = false;
             if (m_original_node_positions.Count > 0)
@@ -1618,11 +1663,13 @@ namespace ST.Library.UI.NodeEditor
                     }
                     break;
                 case CanvasAction.ConnectOption:    //If it is connecting, end the connection
-                    if (e.Location == m_pt_down_in_control) {
+                    if (!m_connect_ending && e.Location == m_pt_connect_press) {
                         m_ca = CanvasAction.ConnectOption;
                         m_is_process_mouse_event = false;
                         return; // Keep connecting for click-to-connect mode
                     }
+                    //OpenCAGE: what is under the pointer where it is let go, with the canvas as it is now (it may have been panned)
+                    nfi = this.FindNodeFromPoint(this.ControlToCanvas(new PointF(e.X, e.Y)));
                     if (nfi.NodeOption != null) {
                         if (m_option_down.Location == PinLocation.Left)
                             nfi.NodeOption.ConnectOption(m_option_down);
@@ -1661,6 +1708,7 @@ namespace ST.Library.UI.NodeEditor
             }
             m_is_process_mouse_event = true;        //The current disconnection operation does not carry out event delivery, and the event will be accepted next time
             m_ca = CanvasAction.None;
+            m_connect_pan = m_connect_ending = false;
         }
 
         protected override void OnMouseEnter(EventArgs e) {
@@ -1753,7 +1801,22 @@ namespace ST.Library.UI.NodeEditor
         protected override void OnKeyDown(KeyEventArgs e) {
             base.OnKeyDown(e);
             if (this.CommentKeyDown(e)) return; //OpenCAGE: Escape stops placing a comment box
+            if (e.KeyCode == Keys.Escape && e.Modifiers == Keys.None && this.CancelConnect()) { //OpenCAGE: and drops a link being drawn
+                e.Handled = true;
+                return;
+            }
             if (this._ActiveNode != null) this._ActiveNode.OnKeyDown(e);
+        }
+
+        /// <summary>
+        /// OpenCAGE: drop the link being drawn from a pin, if there is one (Escape does this). True when there was one.
+        /// </summary>
+        public bool CancelConnect() {
+            if (m_ca != CanvasAction.ConnectOption) return false;
+            m_ca = CanvasAction.None;
+            m_connect_pan = m_connect_ending = false;
+            this.Invalidate();
+            return true;
         }
 
         protected override void OnKeyUp(KeyEventArgs e) {
@@ -2560,6 +2623,7 @@ namespace ST.Library.UI.NodeEditor
             m_pt_dot_down = new PointF(op.DotLeft + op.DotSize / 2f, op.DotTop + op.DotSize / 2f);
             m_ca = CanvasAction.ConnectOption;
             m_option_down = op;
+            m_pt_connect_press = m_pt_down_in_control; //(called from the press on the pin)
         }
 
         private void MoveNode(Point pt) {
