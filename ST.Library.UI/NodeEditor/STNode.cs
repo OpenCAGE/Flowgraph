@@ -165,6 +165,40 @@ namespace ST.Library.UI.NodeEditor
             }
         }
 
+        /// <summary>
+        /// OpenCAGE: what lays the faint checker over a node's colours. A texture brush that the canvas scales is resampled
+        /// for every pixel of every node, which was most of a repaint with big nodes on screen. So zoomed out, where the
+        /// 2-unit squares are under two pixels and blend to an even tint, that tint is a plain fill; zoomed in, the checker is
+        /// a brush drawn at screen size and laid on whole pixels, which the fill can copy instead of resample.
+        /// </summary>
+        private static Brush NodeTexture(Graphics g) {
+            float[] m;
+            using (Matrix transform = g.Transform) m = transform.Elements;
+            float zoom = m[0];
+            if (zoom < 1f || m[1] != 0f || m[2] != 0f) return zoom < 1f ? s_nodeTextureTint : (Brush)NodeTextureBrush;
+            int square = Math.Max(2, (int)Math.Round(2f * zoom));
+            TextureBrush brush;
+            if (!s_nodeTextureScreen.TryGetValue(square, out brush)) {
+                Bitmap bmp = new Bitmap(square * 2, square * 2);
+                using (Graphics bg = Graphics.FromImage(bmp)) {
+                    bg.Clear(Color.Transparent);
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(15, 0, 0, 0))) {
+                        bg.FillRectangle(b, 0, 0, square, square);
+                        bg.FillRectangle(b, square, square, square, square);
+                    }
+                }
+                brush = new TextureBrush(bmp);
+                s_nodeTextureScreen.Add(square, brush);
+            }
+            //Texture pixels to canvas units, then offset so the canvas's own offset lands them on whole screen pixels
+            float dx = ((float)Math.Round(m[4]) - m[4]) / zoom, dy = ((float)Math.Round(m[5]) - m[5]) / zoom;
+            using (Matrix map = new Matrix(1f / zoom, 0f, 0f, 1f / zoom, dx, dy))
+                brush.Transform = map;
+            return brush;
+        }
+        private static readonly SolidBrush s_nodeTextureTint = new SolidBrush(Color.FromArgb(8, 0, 0, 0)); // the checker's average
+        private static readonly Dictionary<int, TextureBrush> s_nodeTextureScreen = new Dictionary<int, TextureBrush>(); // by square size in pixels
+
         private Color _BackColor;
         /// <summary>
         /// Get or set the background color of the current Node.
@@ -1192,21 +1226,21 @@ namespace ST.Library.UI.NodeEditor
                 if (this.Owner?.RoundedCornerRadius == -1)
                 {
                     dt.Graphics.FillRectangle(dt.SolidBrush, bodyRect);
-                    dt.Graphics.FillRectangle(NodeTextureBrush, bodyRect);
+                    dt.Graphics.FillRectangle(NodeTexture(dt.Graphics), bodyRect);
                 }
                 else
                 {
                     if (BottomOptionsCount == 0 && TopOptionsCount == 0) {
                         RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, dt.SolidBrush, bodyRect, Owner?.RoundedCornerRadius ?? 0, true);
-                        RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, NodeTextureBrush, bodyRect, Owner?.RoundedCornerRadius ?? 0, true);
+                        RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, NodeTexture(dt.Graphics), bodyRect, Owner?.RoundedCornerRadius ?? 0, true);
                     }
                     else if (BottomOptionsCount == 0) {
                         RoundedCornerUtils.FillRoundedRectangleBottom(dt.Graphics, dt.SolidBrush, bodyRect, Owner?.RoundedCornerRadius ?? 0);
-                        RoundedCornerUtils.FillRoundedRectangleBottom(dt.Graphics, NodeTextureBrush, bodyRect, Owner?.RoundedCornerRadius ?? 0);
+                        RoundedCornerUtils.FillRoundedRectangleBottom(dt.Graphics, NodeTexture(dt.Graphics), bodyRect, Owner?.RoundedCornerRadius ?? 0);
                     }
                     else {
                         RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, dt.SolidBrush, bodyRect, Owner?.RoundedCornerRadius ?? 0);
-                        RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, NodeTextureBrush, bodyRect, Owner?.RoundedCornerRadius ?? 0);
+                        RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, NodeTexture(dt.Graphics), bodyRect, Owner?.RoundedCornerRadius ?? 0);
                     }
                 }
             }
@@ -1217,10 +1251,10 @@ namespace ST.Library.UI.NodeEditor
                 Rectangle topRect = new Rectangle(this.Left, this.Top, this.Width, top_space);
                 if (this.Owner?.RoundedCornerRadius == -1) {
                     dt.Graphics.FillRectangle(dt.SolidBrush, topRect);
-                    dt.Graphics.FillRectangle(NodeTextureBrush, topRect);
+                    dt.Graphics.FillRectangle(NodeTexture(dt.Graphics), topRect);
                 } else {
                     RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, dt.SolidBrush, topRect, Owner?.RoundedCornerRadius ?? 0, false);
-                    RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, NodeTextureBrush, topRect, Owner?.RoundedCornerRadius ?? 0, false);
+                    RoundedCornerUtils.FillRoundedRectangleTop(dt.Graphics, NodeTexture(dt.Graphics), topRect, Owner?.RoundedCornerRadius ?? 0, false);
                 }
             }
 
@@ -1230,10 +1264,10 @@ namespace ST.Library.UI.NodeEditor
                 Rectangle bottomRect = new Rectangle(this.Left, this.Bottom - bottom_space, this.Width, bottom_space);
                 if (this.Owner?.RoundedCornerRadius == -1) {
                     dt.Graphics.FillRectangle(dt.SolidBrush, bottomRect);
-                    dt.Graphics.FillRectangle(NodeTextureBrush, bottomRect);
+                    dt.Graphics.FillRectangle(NodeTexture(dt.Graphics), bottomRect);
                 } else {
                     RoundedCornerUtils.FillRoundedRectangleBottom(dt.Graphics, dt.SolidBrush, bottomRect, Owner?.RoundedCornerRadius ?? 0);
-                    RoundedCornerUtils.FillRoundedRectangleBottom(dt.Graphics, NodeTextureBrush, bottomRect, Owner?.RoundedCornerRadius ?? 0);
+                    RoundedCornerUtils.FillRoundedRectangleBottom(dt.Graphics, NodeTexture(dt.Graphics), bottomRect, Owner?.RoundedCornerRadius ?? 0);
                 }
             }
             
@@ -1333,7 +1367,7 @@ namespace ST.Library.UI.NodeEditor
                 brush.Color = this._TitleColor;
                 if (this.Owner?.RoundedCornerRadius == -1) {
                     g.FillRectangle(brush, this.TitleRectangle);
-                    g.FillRectangle(NodeTextureBrush, this.TitleRectangle);
+                    g.FillRectangle(NodeTexture(g), this.TitleRectangle);
                 } else {
                     bool hasTopBar = (RenderingOptions && this.TopOptions.Count > 0);
                     // Check for any content below the title bar (side pins, controls, or a bottom bar)
@@ -1342,19 +1376,19 @@ namespace ST.Library.UI.NodeEditor
                     if (!hasTopBar && hasBottomContent) {
                         // Case 1: Is the top-most element, but has content below. Round top corners only.
                         RoundedCornerUtils.FillRoundedRectangleTop(g, brush, this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0, false);
-                        RoundedCornerUtils.FillRoundedRectangleTop(g, NodeTextureBrush, this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0, false);
+                        RoundedCornerUtils.FillRoundedRectangleTop(g, NodeTexture(g), this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0, false);
                     } else if (!hasTopBar && !hasBottomContent) {
                         // Case 2: Is the only element (or the node is a variable type). Round all corners.
                         RoundedCornerUtils.FillRoundedRectangleTop(g, brush, this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0, true);
-                        RoundedCornerUtils.FillRoundedRectangleTop(g, NodeTextureBrush, this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0, true);
+                        RoundedCornerUtils.FillRoundedRectangleTop(g, NodeTexture(g), this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0, true);
                     } else if (hasTopBar && !hasBottomContent) {
                         // Case 3: Sits below a top bar and is the bottom-most element. Round bottom corners only.
                         RoundedCornerUtils.FillRoundedRectangleBottom(g, brush, this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0);
-                        RoundedCornerUtils.FillRoundedRectangleBottom(g, NodeTextureBrush, this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0);
+                        RoundedCornerUtils.FillRoundedRectangleBottom(g, NodeTexture(g), this.TitleRectangle, Owner?.RoundedCornerRadius ?? 0);
                     } else { // (hasTopBar && hasBottomContent)
                         // Case 4: Sits between a top bar and content below. No rounding.
                         g.FillRectangle(brush, this.TitleRectangle);
-                        g.FillRectangle(NodeTextureBrush, this.TitleRectangle);
+                        g.FillRectangle(NodeTexture(g), this.TitleRectangle);
                     }
                 }
             }
@@ -1462,15 +1496,13 @@ namespace ST.Library.UI.NodeEditor
             // Font scaling logic based on zoom
             Font fontToUse = this._FontBold;
             Font subFontToUse = this._Font;
-            bool fontCreated = false;
-            
+
             float zoom = CurrentZoom(dt.Graphics);
             if (this.Owner != null && zoom > 1.0f) {
                 // When zoomed in, reduce font size to show more text.
                 float newSize = this._FontBold.Size / zoom;
-                fontToUse = new Font(this._FontBold.FontFamily, newSize, this._FontBold.Style);
-                subFontToUse = new Font(this._Font.FontFamily, newSize, this._Font.Style);
-                fontCreated = true;
+                fontToUse = ScaledFont(this._FontBold, newSize);
+                subFontToUse = ScaledFont(this._Font, newSize);
             }
             
             // Set clipping region to avoid text overflowing the title bar
@@ -1500,14 +1532,10 @@ namespace ST.Library.UI.NodeEditor
                 g.DrawString(subTitle, subFontToUse, brush, textRect, m_sf);
             }
 
-            // Restore original clipping region and dispose temporary fonts
+            // Restore original clipping region
             g.SetClip(oldClip, CombineMode.Replace);
             oldClip.Dispose(); //the getter made it: left to the finalizer, one a node, every paint
-            if (fontCreated) {
-                fontToUse.Dispose();
-                subFontToUse.Dispose();
-            }
-            
+
             // Restore StringFormat for other drawing operations that might expect it to be centered.
             m_sf.Alignment = StringAlignment.Center;
         }
@@ -1687,7 +1715,6 @@ namespace ST.Library.UI.NodeEditor
             if (!isHorizontalPin && this.NarrowBesideBadge(g, op, ref textRect))
                 format = op.Location == PinLocation.Left ? s_badgeLabelNear : s_badgeLabelFar;
             Font fontToUse = this.Font;
-            bool fontCreated = false;
 
             // Apply smooth scaling for horizontal (top/bottom) pins.
             if (isHorizontalPin) {
@@ -1696,28 +1723,16 @@ namespace ST.Library.UI.NodeEditor
                 // This keeps the text at a consistent size on the screen, creating a smooth effect.
                 if (zoom > 0) {
                     float newSize = Math.Min(this.Font.Size / zoom, this.Font.Size);
-                    fontToUse = new Font(this.Font.FontFamily, newSize, this.Font.Style);
-                    fontCreated = true;
+                    fontToUse = ScaledFont(this.Font, newSize);
                 }
             }
 
-            // Use a clipping region to ensure text is clipped to its designated area.
-            Region oldClip = g.Clip;
-            g.SetClip(textRect, CombineMode.Intersect);
-
+            // DrawString clips to its layout rectangle itself (the format has no NoClip)
             brush.Color = op.TextColor;
             g.SmoothingMode = SmoothingMode.HighQuality;
             g.DrawString(op.Text, fontToUse, brush, textRect, format);
-    
-            // Restore the original graphics state.
-            g.SetClip(oldClip, CombineMode.Replace);
             g.SmoothingMode = SmoothingMode.None;
-            oldClip.Dispose();
-    
-            if (fontCreated) {
-                fontToUse.Dispose();
-            }
-    
+
             m_sf.LineAlignment = StringAlignment.Center;
 
             // Draw optional text if specified
@@ -1763,14 +1778,12 @@ namespace ST.Library.UI.NodeEditor
             // Calculate text position
             RectangleF textRect = op.TextRectangle;
             Font fontToUse = this._FontBold;
-            bool fontCreated = false;
 
             // Apply smooth scaling
             float zoom = CurrentZoom(dt.Graphics);
             if (zoom > 0) {
                 float newSize = Math.Min(this._FontBold.Size / zoom, this._FontBold.Size);
-                fontToUse = new Font(this._FontBold.FontFamily, newSize, this._FontBold.Style);
-                fontCreated = true;
+                fontToUse = ScaledFont(this._FontBold, newSize);
             }
 
             // Calculate text size and position
@@ -1798,23 +1811,11 @@ namespace ST.Library.UI.NodeEditor
             // Create text rectangle
             RectangleF optionalTextRect = new RectangleF(x, y, textSize.Width, textSize.Height);
 
-            // Use a clipping region to ensure text is clipped properly
-            Region oldClip = g.Clip;
-            g.SetClip(optionalTextRect, CombineMode.Intersect);
-
-            // Draw the optional text
+            // Draw the optional text (DrawString clips to its layout rectangle itself)
             brush.Color = op.OptionalTextColor;
             g.SmoothingMode = SmoothingMode.HighQuality;
             g.DrawString(optionalText, fontToUse, brush, optionalTextRect, m_sf);
-
-            // Restore the original graphics state
-            g.SetClip(oldClip, CombineMode.Replace);
             g.SmoothingMode = SmoothingMode.None;
-            oldClip.Dispose();
-
-            if (fontCreated) {
-                fontToUse.Dispose();
-            }
         }
 
         /// <summary>
@@ -1826,14 +1827,14 @@ namespace ST.Library.UI.NodeEditor
             if (string.IsNullOrEmpty(op.TopText)) return;
             Graphics g = dt.Graphics;
 
-            // Scaled as the pin's label is: the same size on screen zoomed in, smaller zoomed out
+            // Scaled as the pin's label is: the same size on screen zoomed in, smaller zoomed out - and left out once
+            // too small on screen to read
             Font fontToUse = this._Font;
-            bool fontCreated = false;
             float zoom = CurrentZoom(g);
             if (zoom > 0) {
+                if (this._Font.Size * zoom < MinTopTextScreenSize) return;
                 float newSize = Math.Min(this._Font.Size / zoom, this._Font.Size);
-                fontToUse = new Font(this._Font.FontFamily, newSize, this._Font.Style);
-                fontCreated = true;
+                fontToUse = ScaledFont(this._Font, newSize);
             }
 
             Rectangle slot = op.TextRectangle;
@@ -1846,12 +1847,30 @@ namespace ST.Library.UI.NodeEditor
                 g.DrawString(op.TopText, fontToUse, dt.SolidBrush, textRect, s_topTextFormat);
                 g.SmoothingMode = SmoothingMode.None;
             }
-
-            if (fontCreated) {
-                fontToUse.Dispose();
-            }
         }
         private const float TopTextGap = 2f;   // between a top pin's value and its arrow, and the values either side
+        private const float MinTopTextScreenSize = 4f; // points on screen below which a top pin's value is not drawn
+
+        /// <summary>
+        /// OpenCAGE: a node font at a zoom-scaled size, as new Font(font.FontFamily, size, font.Style) would make it. Made once
+        /// per size (to a 1/32 point) and kept, rather than for every pin on every repaint: with many pins showing, making
+        /// fonts was most of a repaint's time.
+        /// </summary>
+        private static Font ScaledFont(Font font, float size) {
+            int step = Math.Max(1, (int)Math.Round(size * 32f));
+            var key = (font.FontFamily.Name, font.Style, step);
+            lock (s_scaledFonts) {
+                if (!s_scaledFonts.TryGetValue(key, out Font scaled)) {
+                    //Zooming through every size could make thousands: start again past a bound, leaving the old ones to the
+                    //finalizer, as a draw may still be holding one
+                    if (s_scaledFonts.Count >= 512) s_scaledFonts.Clear();
+                    scaled = new Font(font.FontFamily, step / 32f, font.Style);
+                    s_scaledFonts.Add(key, scaled);
+                }
+                return scaled;
+            }
+        }
+        private static readonly Dictionary<(string, FontStyle, int), Font> s_scaledFonts = new Dictionary<(string, FontStyle, int), Font>();
         private static readonly StringFormat s_topTextFormat = new StringFormat(StringFormatFlags.NoWrap) {
             Alignment = StringAlignment.Center,
             LineAlignment = StringAlignment.Far,
