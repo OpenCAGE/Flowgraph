@@ -128,12 +128,16 @@ namespace ST.Library.UI.NodeEditor
             }
         }
 
-        private Color _OptionalTextColor = Color.Orange;
+        private Color? _OptionalTextColor;
         /// <summary>
         /// Get or set the color for optional text display
         /// </summary>
         public Color OptionalTextColor {
-            get { return _OptionalTextColor; }
+            get {
+                // Both delay labels and top-pin values sit directly on the canvas.
+                return _OptionalTextColor ?? (_Owner?.Owner?.BackColor.GetBrightness() > 0.6f
+                    ? Color.FromArgb(157, 69, 0) : Color.Orange);
+            }
             set {
                 if (value == _OptionalTextColor) return;
                 _OptionalTextColor = value;
